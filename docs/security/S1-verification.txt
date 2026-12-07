@@ -1,4 +1,7 @@
-S1 verification summary (branch claude/security-s1-strategy-interpreter, after review/fix cycle 1)
+S1 verification summary (branch claude/security-s1-strategy-interpreter, final: after review/fix cycle 2)
+
+Cycle 2 changed documentation and in-app reference/guide strings only; code and tests are
+unchanged from cycle 1, and every count below was re-run on the final head.
 
 Environments: Python 3.13 (pandas 3.1.2, numpy 2.5.5) and Python 3.11 (pandas 3.1.2, numpy 2.4.6),
 pytest 9.2.0, hypothesis 6.170.32. No network access used by any test.
@@ -6,7 +9,8 @@ pytest 9.2.0, hypothesis 6.170.32. No network access used by any test.
 Full non-network suite: pytest -m "not integration and not slow"
   baseline (aad87aa8):          28 passed, 2 deselected, 3 warnings (unregistered markers)
   first S1 head (fa9aac9):     608 passed, 2 deselected, 3 warnings
-  final, Python 3.13:          731 passed, 2 deselected, 0 warnings (markers now in pytest.ini)
+  cycle 1 head (0d2a9e3):      731 passed, 2 deselected, 0 warnings (markers now in pytest.ini)
+  final, Python 3.13:          731 passed, 2 deselected, 0 warnings
   final, Python 3.11:          731 passed, 2 deselected, 0 warnings
 
 New tests by file:
@@ -38,6 +42,7 @@ Dynamic-execution tripwire: python tools/check_no_dynamic_exec.py
   branch: OK: 30 files checked, 0 dynamic-execution violations (Python 3.13 and 3.11)
           all 11 pinned allowlist entries used exactly (no stale entries)
   bypass corpus: 76/76 spellings flagged
+  this is a regression tripwire; see "Known NOT covered" in S1-strategy-language.md
   base aad87aa8: flags streamlit_app.py exec(...) and globals()
 
 Golden comparison (tests/golden/builtin_signals.csv, 3 seeds x 600 bars x 23 strategies):
@@ -47,3 +52,4 @@ Golden comparison (tests/golden/builtin_signals.csv, 3 seeds x 600 bars x 23 str
 
 Lint/types: ruff check src/strategy_lang tests/strategy_lang tools -> All checks passed!
             mypy --ignore-missing-imports src/strategy_lang -> Success: no issues found in 9 source files
+            (without --ignore-missing-imports mypy reports missing pandas stubs)

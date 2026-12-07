@@ -993,6 +993,12 @@ def show_backtesting():
             - `/` always divides as decimals; TradingView may truncate integer division.
             - `not` binds more loosely than comparisons here (`not a > b` means `not (a > b)`);
               in TradingView `not` is a high-precedence unary operator. Use parentheses.
+            - `ema` starts from the first bar's value with no warm-up gap; TradingView seeds it
+              differently, so early values and early crossovers can differ.
+            - During an indicator's warm-up a condition is *unknown*, and `not` of an unknown
+              condition stays unknown and does not fire.
+            - `#` starts a comment here, so a `#` in an expression drops the rest of that line
+              (colour literals are not supported).
 
             #### **Example**
             ```
@@ -1069,7 +1075,7 @@ Division by zero gives a missing value. Price fields are treated as decimals.
 |---|---|
 | `sma(x, n)` / `ema(x, n)` | Simple / exponential moving average of `x` over `n` bars (`ema` has no warm-up gap) |
 | `rsi(x, n)` | Relative Strength Index using simple rolling means (not Wilder's smoothing) |
-| `atr(n)` | Average True Range of the price data (averages partial windows, so no warm-up gap) |
+| `atr(n)` | Average True Range of the price data (missing on the first bar, then averages partial windows instead of waiting `n` bars) |
 | `highest(x, n)` / `lowest(x, n)` | Highest / lowest value of `x` over the last `n` bars |
 | `shift(x, n)` | Value of `x` from `n` bars ago |
 | `macd_line(x, fast, slow)` | `ema(x, fast) - ema(x, slow)` |

@@ -19,16 +19,21 @@ language (`src/strategy_lang/`). It is parsed by hand-written code, type-checked
 compiled to a fixed set of pandas operations and evaluated under hard limits.
 PineScript is translated *into* that language and is never executed as Python.
 
-**Where the guarantee comes from.** User text cannot reach Python objects
-because the language has no way to name one: no strings, attributes, indexing,
-imports or user-defined functions, and a closed set of operations that the
-evaluator maps to fixed pandas calls. That property of the language is the
-security boundary.
+**Where the guarantee comes from.** User text cannot reach Python objects.
+The security boundary is the language itself:
+
+* the grammar has no strings, attributes, indexing, imports or user-defined
+  functions;
+* the AST is typed and frozen, and the compiler only produces ops from a
+  closed set;
+* the evaluator dispatches each op kind to a fixed pandas/numpy call.
+
+The checker below does not provide this guarantee.
 
 **`tools/check_no_dynamic_exec.py` is a regression tripwire, not a proof.**
-It runs in CI and in the test suite over every tracked non-test `.py` file
-(everything except `tests/` and `tools/`). It is AST-based and deny-by-default.
-It flags:
+It runs in CI and in the test suite over every tracked or untracked,
+non-ignored `.py` file outside `tests/` and `tools/`. It parses each file with
+`ast` and flags the following *direct spellings and listed indirect forms*:
 
 * the forbidden identifiers `exec`, `eval`, `compile`, `__import__`,
   `breakpoint`, `__builtins__`, `__globals__`, `__code__`, `__dict__`,
@@ -41,14 +46,37 @@ It flags:
   `types.FunctionType`/`CodeType` constructors;
 * imports of `builtins`, `importlib`, `runpy`, `code`, `codeop`, `pdb`,
   `timeit`, `trace`, `pkgutil`, `numexpr`, `marshal` and `ctypes`;
-* `pickle`, `subprocess` and `os.system`/`popen`/`exec*`/`spawn*`, except at the
-  pinned file:function sites in its `ALLOWLIST`. Each entry has an occurrence
-  budget, so any new call site fails, and stale entries fail too.
+* `pickle.*`, `subprocess.*` and `os.system`/`popen`/`exec*`/`spawn*`, when
+  spelled through the module's own name (`pickle.loads`, `os.system`, or
+  `from os import system`), except at the pinned file:function sites in its
+  `ALLOWLIST`. Each entry has an occurrence budget. A use of these spellings
+  in an unlisted function or file fails, and so does an extra occurrence in a
+  listed function or an entry that is no longer used. The budget counts
+  occurrences, not arguments.
 
-Its 76-case bypass corpus (`tests/test_no_dynamic_exec.py`) covers the direct
-and common indirect spellings. A determined author can still write a spelling
-it does not know, which is why it is a tripwire for regressions and review aid,
-not the security boundary.
+Its 76-case bypass corpus (`tests/test_no_dynamic_exec.py`) contains every
+form above and checks that each one is flagged.
+
+**Known NOT covered** (these spellings pass the checker today):
+
+* Module aliases: `import os as o; o.system(...)`, `f = os; f.system(...)`,
+  reaching a module through another one (`shutil.os`, `pathlib.os`), and the
+  `posix` module.
+* Literal-string reflection with names that are not on the forbidden list,
+  e.g. `getattr(obj, 'query')`, `getattr(os, 'system')`,
+  `getattr(types, 'FunctionType')`.
+* Pickle-equivalent deserializers: `_pickle`, `pd.read_pickle`,
+  `joblib.load`, `yaml.load` with an unsafe Loader or `yaml.unsafe_load`,
+  `np.load(allow_pickle=True)`, `dill`, `cloudpickle`, `shelve`.
+* Other evaluators: `sympy.sympify`, `cProfile.run`, `bdb`, `doctest`.
+* Frame and introspection paths: `__self__`, `f_globals`, `sys._getframe`,
+  `operator.attrgetter`.
+* Content changes at a pinned site. The budget counts occurrences, so changing
+  the arguments of an allowlisted `os.system(...)` or `pickle.load(...)` call
+  is not detected.
+
+Code review is still required for these. The checker is only a tripwire
+against regressions.
 
 ## Threat model
 
@@ -67,7 +95,7 @@ secrets in the process environment, availability of the shared process.
 | Parser or interpreter tricks (deep nesting, Python recursion limit, huge literals) | Depth counter (`MAX_DEPTH`) in the parser. The compiler and evaluator are iterative. Numeric literals are matched by a strict regex and range-checked. |
 | CPU or memory exhaustion | Limits on source size, tokens, AST nodes, lets, calls, windows and bars, plus a `ops x bars` cost bound that is checked before any computation. The worst allowed case runs in tens of milliseconds. |
 | Unicode look-alikes and invisible characters | Only ASCII is accepted. The error names the code point (for example `U+0441 CYRILLIC SMALL LETTER ES`) and gives the ASCII twin when there is one. |
-| Information leaks through errors | Every user-facing failure is a `StrategyError` with a one-line message and line/column. User text quoted in a message is capped at 20 characters (`errors.snippet`). Unexpected exceptions are logged server-side and the UI shows a generic message. No tracebacks reach the UI. |
+| Information leaks through errors | Every user-facing failure is a `StrategyError` with a one-line message and line/column. User text is quoted through `errors.snippet`: at most 20 characters per quoted snippet and at most two snippets per message. Unexpected exceptions are logged server-side and the UI shows a generic message. No tracebacks reach the UI. |
 | Path traversal through ticker symbols (`..`, `../x`, `/etc`) in report cleanup | `validate_ticker` plus a resolved-path containment check in `get_company_dir`. Validation also happens at the CLI loop, the analysis pipeline and every Streamlit ticker input. |
 
 **Out of scope:** authentication/session security, the SQLite user store, the
@@ -116,7 +144,7 @@ literal.
 | `sma(x, n)` | number | `x.rolling(n).mean()` (first `n-1` bars NaN) |
 | `ema(x, n)` | number | `x.ewm(span=n, adjust=False).mean()` (no warm-up NaNs) |
 | `rsi(x, n)` | number | `calc_rsi` from `src/strategies.py`: simple rolling means of gains/losses, **not** Wilder's smoothing |
-| `atr(n)` | number | ATR from `src/technical_analysis.calculate_volatility`: true range, `rolling(n, min_periods=1).mean()` (no warm-up NaNs after bar 1) |
+| `atr(n)` | number | ATR from `src/technical_analysis.calculate_volatility`: true range, `rolling(n, min_periods=1).mean()`. Bar 0 is NaN (no previous close). From bar 1 it averages the available true ranges, so the first `n-1` values average fewer than `n` bars rather than being NaN |
 | `highest(x, n)` / `lowest(x, n)` | number | `x.rolling(n).max()` / `.min()` |
 | `shift(x, n)` | number | `x.shift(n)` |
 | `macd_line(x, fast, slow)` | number | `ema(x, fast) - ema(x, slow)` (no warm-up NaNs, like `ema`) |
@@ -140,14 +168,22 @@ numeric function, so the type checker needs no special cases.
 * Price fields are converted to float64 when loaded, so integer columns (for
   example an int64 or uint64 `Volume`) never wrap around in arithmetic.
 * Conditions are three-valued. Each boolean value carries a *known* mask. A
-  comparison (including `!=`) or a crossover is **unknown** where an operand is
-  NaN, for example during an indicator's warm-up. `not` keeps unknown as
+  comparison (including `!=`) is **unknown** where an operand is NaN, for
+  example during an indicator's warm-up. `crossover(a, b)` and
+  `crossunder(a, b)` compare the current and the previous bar, so they are
+  unknown (and never fire) where `a` or `b` is NaN on either the current or
+  the previous bar. This includes the first bar, and the first bar after any
+  NaN. `not` keeps unknown as
   unknown. `and`/`or` follow **Kleene logic**: `false and unknown = false`,
   `true or unknown = true`, otherwise unknown propagates. A rule fires only
   where its condition is *known true*, so an unknown condition gives signal 0.
   For example, `not (close < sma(close, 5))` is 0 on the first 4 bars.
-* Any arithmetic result that is not finite (division by zero, `0/0`, overflow)
-  becomes NaN. It never becomes `inf` and never raises.
+* The result of `+`, `-`, `*` and `/` is never `inf`: any non-finite result
+  (division by zero, `0/0`, overflow, or arithmetic on an infinite input)
+  becomes NaN, and these operators never raise. This applies to arithmetic
+  results only. `inf` can still arrive through an input field or an indicator
+  output (for example `sma` of a column that contains `inf`). Such a value is
+  not NaN, so it counts as *known* and compares normally (`inf > 2` is true).
 * `let` names are inlined. Identical subexpressions are merged, so each
   distinct computation runs once.
 * Evaluation runs the compiled DAG in topological order with a simple loop. No
@@ -185,8 +221,8 @@ All the tests above are in `tests/strategy_lang/test_limits.py`, except
 
 ## Errors
 
-`StrategyError` is the base class. Any user text quoted in a message is capped
-at 20 characters. It has `message`, `line` and `column`, and
+`StrategyError` is the base class. User text quoted in a message is limited to
+at most 20 characters per quoted snippet and at most two snippets per message. It has `message`, `line` and `column`, and
 `str(err)` gives `"<Kind> at line L, column C: message"`.
 
 * `LexError`: a character or token that is not in the language.
@@ -226,6 +262,18 @@ Differences from TradingView that the UI discloses:
 * `not` has *lower* precedence than comparisons here (`not a > b` is
   `not (a > b)`). In TradingView `not` is a high-precedence unary operator, so
   the same text can parse differently. Use parentheses.
+* `ema` (and therefore MACD) is pandas `ewm(span=n, adjust=False)`, which is
+  seeded with the first bar's value and has no warm-up NaNs. TradingView's
+  `ta.ema` is seeded differently (it starts from a simple average and is `na`
+  during warm-up), so early values and early crossovers differ.
+* Warm-up behaviour of `not`: under this language's three-valued (Kleene)
+  semantics, `not` of a condition that is unknown during an indicator's
+  warm-up stays unknown and does not fire. TradingView `na` handling differs,
+  so signals in the first bars may not match.
+* A `#` inside a Pine expression starts a comment in this language and
+  silently truncates the rest of that line (e.g. `long = close > open # x` is
+  translated as `close > open`). TradingView uses `#` for colour literals,
+  which are not supported here.
 
 Behaviour change compared with the old converter: `crossover(a, b)` now means a
 real crossover (true only on the crossing bar). The old converter turned it
@@ -247,22 +295,41 @@ into `a > b`.
    calls `compile` makes those 28 tests fail.) The real guarantee is
    structural: the language has no route to Python objects. The process still
    runs with the app's full privileges.
-4. **The AST checker is a tripwire.** It catches direct and common indirect
-   spellings of dynamic execution, but not every spelling a determined author
-   could invent. Code review is still needed for changes near the evaluator.
-5. **User text in error messages.** Errors quote at most 20 characters of
-   input and show it with `st.error`, which renders Markdown without HTML. That
+4. **The AST checker is a tripwire.** It catches the direct spellings and the
+   listed indirect forms, and it enforces occurrence budgets at pinned sites.
+   The "Known NOT covered" list near the top of this document shows spellings
+   that pass it, and a determined author can invent others. The security
+   guarantee rests on the grammar, the typed AST and the fixed op dispatch, not
+   on the checker. Code review is still needed for changes near the evaluator.
+5. **User text in error messages.** Errors quote at most two snippets of at
+   most 20 characters of input each and show them with `st.error`, which renders Markdown without HTML. That
    allows cosmetic Markdown in the error box and nothing more.
 6. **Semantic surprises.** `rsi` is the simple-average RSI used by the
    built-ins, not TradingView's Wilder RSI. `ema`/`macd`/`atr` have no warm-up
    gap (matching the built-ins), unlike `sma`/`bbands`/`rsi`. The Pine
    translation of crossover differs from the old heuristic, Pine shorts only
    close positions, and `/` and `not` behave differently from TradingView.
-7. **Ticker validation.** The pattern still allows Windows device names such
+7. **Numeric and data edge cases.** Fields are converted to float64, so
+   integer values above 2^53 (e.g. very large volumes) lose exactness.
+   Complex-dtype columns are not rejected by `check_data`: they count as
+   numeric, and the float64 conversion silently drops the imaginary part.
+   `evaluate()` checks that rule values are three-valued conditions with an
+   `assert`, which is skipped under `python -O`. The invariant is guaranteed by
+   the compiler's type checks, but it is not enforced at run time in optimized
+   mode.
+8. **Tooling.** `mypy src/strategy_lang` passes only with
+   `--ignore-missing-imports`, because pandas stubs are not installed. Without
+   that flag it reports missing-stub errors.
+9. **Latent mass-assignment sink.** `AuthManager.update_user` in `src/auth.py`
+   calls `setattr(user, key, value)` for any keyword argument that matches an
+   existing attribute. Nothing calls it today, but a future caller that passes
+   request data through would let a user overwrite fields such as a password
+   hash or role. It is pinned in the checker allowlist, not fixed.
+10. **Ticker validation.** The pattern still allows Windows device names such
    as `CON` or `NUL`, which are special only on Windows hosts. The pattern adds
    an optional leading `^` to the specified regex so that index symbols such as
    `^GSPC` keep working.
-8. **Things not reviewed here:** `pickle.loads` of Redis/file cache entries
+11. **Things not reviewed here:** `pickle.loads` of Redis/file cache entries
    (`src/cache_manager.py`) and `pickle.load` in `src/utils.load_cache`; the
    backtester executing on the signal bar's own close (look-ahead) and
    `signals.loc[date]` misbehaving on duplicate index entries; unpinned
