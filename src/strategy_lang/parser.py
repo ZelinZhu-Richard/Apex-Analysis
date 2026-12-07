@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from . import ast as A
 from .compiler import SIGNATURES
-from .errors import LimitExceeded, ParseError
+from .errors import LimitExceeded, ParseError, snippet
 from .lexer import (
     COMMA,
     EOF,
@@ -49,7 +49,7 @@ RESERVED_NAMES = frozenset(A.FIELDS) | frozenset(SIGNATURES)
 def _describe(tok: Token) -> str:
     if tok.kind == EOF:
         return "end of input"
-    return repr(tok.text)
+    return snippet(tok.text)
 
 
 class _Parser:
@@ -128,7 +128,7 @@ class _Parser:
         hint = ""
         nxt = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else tok
         if tok.kind == IDENT and nxt.kind == OP and nxt.text == "=":
-            hint = f" (did you mean 'let {tok.text} = ...'?)"
+            hint = f" (did you mean 'let {tok.text[:20]} = ...'?)"
         raise ParseError(
             f"expected 'let', 'entry' or 'exit' at the start of a statement, found "
             f"{_describe(tok)}{hint}",
@@ -154,14 +154,14 @@ class _Parser:
         name = name_tok.text
         if name in RESERVED_NAMES:
             raise ParseError(
-                f"'{name}' is a built-in name and cannot be redefined", name_tok.line, name_tok.col
+                f"{snippet(name)} is a built-in name and cannot be redefined", name_tok.line, name_tok.col
             )
         if name in self.lets:
             prev = self.lets[name]
             raise ParseError(
-                f"'{name}' is already defined at line {prev.line}", name_tok.line, name_tok.col
+                f"{snippet(name)} is already defined at line {prev.line}", name_tok.line, name_tok.col
             )
-        self.expect(OP, "=", f"'=' after 'let {name}'")
+        self.expect(OP, "=", f"'=' after 'let {name[:20]}'")
         value = self.parse_expr()
         let = A.Let(name, value, let_tok.line, let_tok.col)
         self.lets[name] = let
@@ -273,9 +273,9 @@ class _Parser:
                 self.count_node(tok)
                 return A.Name(name, tok.line, tok.col)
             if name in SIGNATURES:
-                raise ParseError(f"function '{name}' must be called with arguments", tok.line, tok.col)
+                raise ParseError(f"function {snippet(name)} must be called with arguments", tok.line, tok.col)
             raise ParseError(
-                f"unknown name '{name}'; use a price field ({', '.join(A.FIELDS)}) or a name "
+                f"unknown name {snippet(name)}; use a price field ({', '.join(A.FIELDS)}) or a name "
                 "defined earlier with 'let'",
                 tok.line,
                 tok.col,
@@ -289,9 +289,9 @@ class _Parser:
         name = name_tok.text
         if name not in SIGNATURES:
             if name in A.FIELDS or name in self.lets:
-                raise ParseError(f"'{name}' is not a function", name_tok.line, name_tok.col)
+                raise ParseError(f"{snippet(name)} is not a function", name_tok.line, name_tok.col)
             raise ParseError(
-                f"unknown function '{name}'; allowed functions: {', '.join(sorted(SIGNATURES))}",
+                f"unknown function {snippet(name)}; allowed functions: {', '.join(sorted(SIGNATURES))}",
                 name_tok.line,
                 name_tok.col,
             )

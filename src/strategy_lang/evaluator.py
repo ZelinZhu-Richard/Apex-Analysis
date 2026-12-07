@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Union
+from typing import Any, TypeAlias
 
 import numpy as np
 import pandas as pd
@@ -159,7 +159,7 @@ def check_data(plan: Plan, df: pd.DataFrame) -> None:
             raise DataError(f"price data column '{col}' is not numeric")
 
 
-Value = Union[pd.Series, Tri]
+Value: TypeAlias = "pd.Series | Tri"
 
 
 def _eval_op(op: Op, values: list[Value], df: pd.DataFrame) -> Value:
@@ -229,9 +229,11 @@ def evaluate(plan: Plan, df: pd.DataFrame) -> pd.Series:
 
     def fires(ids: tuple[int, ...]) -> pd.Series:
         # A rule fires only where its condition is known to be true.
-        mask = values[ids[0]].value  # type: ignore[union-attr]
-        for i in ids[1:]:
-            mask = mask | values[i].value  # type: ignore[union-attr]
+        conditions = [values[i] for i in ids]
+        assert all(isinstance(c, Tri) for c in conditions)
+        mask = conditions[0].value
+        for cond in conditions[1:]:
+            mask = mask | cond.value
         return mask
 
     signals = pd.Series(0, index=df.index)

@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 
 from .ast import FIELDS
-from .errors import LexError, LimitExceeded, UnsupportedPine
+from .errors import LexError, LimitExceeded, UnsupportedPine, snippet
 from .lexer import COMMA, IDENT, KEYWORD, LPAREN, NUMBER, OP, RPAREN, Token, tokenize
 from .limits import MAX_IDENT_LEN, MAX_SOURCE_CHARS
 
@@ -101,17 +101,17 @@ def _translate_expr(expr: str, lineno: int, col_offset: int, known: set[str]) ->
             is_call = i + 1 < len(tokens) and tokens[i + 1].kind == LPAREN
             if is_call:
                 if tok.text not in PINE_FUNCTIONS:
-                    raise UnsupportedPine(f"function '{tok.text}' is not supported", lineno, col)
+                    raise UnsupportedPine(f"function {snippet(tok.text)} is not supported", lineno, col)
             elif tok.text not in FIELDS and tok.text not in known:
-                raise UnsupportedPine(f"unknown name '{tok.text}'", lineno, col)
+                raise UnsupportedPine(f"unknown name {snippet(tok.text)}", lineno, col)
         elif tok.kind == KEYWORD:
             if tok.text not in _EXPR_KEYWORDS:
-                raise UnsupportedPine(f"'{tok.text}' is not supported here", lineno, col)
+                raise UnsupportedPine(f"{snippet(tok.text)} is not supported here", lineno, col)
         elif tok.kind == OP:
             if tok.text == "=":
                 raise UnsupportedPine("'=' is not allowed inside an expression", lineno, col)
         elif tok.kind not in (NUMBER, LPAREN, RPAREN, COMMA):
-            raise UnsupportedPine(f"unexpected {tok.text!r}", lineno, col)
+            raise UnsupportedPine(f"unexpected {snippet(tok.text)}", lineno, col)
     return _format(tokens)
 
 
@@ -150,8 +150,8 @@ def translate_pine(source: str) -> str:
         ):
             continue
         indent = len(raw) - len(raw.lstrip())
-        code = _strip_trailing_comment(stripped).rstrip()
-        m = _ASSIGN_RE.fullmatch(code)
+        statement = _strip_trailing_comment(stripped).rstrip()
+        m = _ASSIGN_RE.fullmatch(statement)
         if not m:
             raise UnsupportedPine(
                 "only comments, a study()/strategy()/indicator() header and "
@@ -161,12 +161,12 @@ def translate_pine(source: str) -> str:
             )
         name, expr = m.group(1), m.group(2)
         if len(name) > MAX_IDENT_LEN:
-            raise UnsupportedPine(f"name '{name[:MAX_IDENT_LEN]}...' is too long", lineno, indent + 1)
+            raise UnsupportedPine(f"name {snippet(name)} is too long", lineno, indent + 1)
         lowered = name.lower()
         if name in FIELDS or name in PINE_FUNCTIONS or name in ("let", "entry", "exit", "when", "and", "or", "not"):
-            raise UnsupportedPine(f"'{name}' cannot be assigned", lineno, indent + 1)
+            raise UnsupportedPine(f"{snippet(name)} cannot be assigned", lineno, indent + 1)
         if name in known:
-            raise UnsupportedPine(f"'{name}' is assigned twice (reassignment is not supported)", lineno, indent + 1)
+            raise UnsupportedPine(f"{snippet(name)} is assigned twice (reassignment is not supported)", lineno, indent + 1)
         translated = _translate_expr(expr, lineno, indent + m.start(2) + 1, known)
         out.append(f"let {name} = {translated}")
         known.add(name)

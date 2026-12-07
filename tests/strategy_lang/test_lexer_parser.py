@@ -226,3 +226,73 @@ def test_error_hierarchy_and_message_format():
     assert str(err) == "Syntax error at line 3, column 7: boom"
     assert str(LimitExceeded("too big")) == "Limit exceeded: too big"
     assert "Traceback" not in str(err)
+
+
+# --- line endings (I3) --------------------------------------------------------------
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n", "\r"])
+def test_comment_ends_at_any_line_break(nl):
+    source = f"entry when close > 1 # comment{nl}exit when close > 2"
+    plan = compile_strategy(source)
+    assert len(plan.entries) == 1 and len(plan.exits) == 1
+
+
+@pytest.mark.parametrize("nl", ["\r\n", "\r"])
+def test_line_numbers_count_cr_line_breaks(nl):
+    with pytest.raises(ParseError) as exc:
+        parse(f"entry when close > 1{nl}{nl}exit when foo > 1")
+    assert (exc.value.line, exc.value.column) == (3, 11)
+    with pytest.raises(LexError) as exc:
+        tokenize(f"entry when close > 1{nl}с")
+    assert (exc.value.line, exc.value.column) == (2, 1)
+
+
+# --- echoed user text is capped (I4) -------------------------------------------------
+
+LONG = "a" * 30
+
+
+@pytest.mark.parametrize(
+    "source,cls",
+    [
+        ("entry when close > " + "1" * 3000 + "x", LexError),          # malformed number
+        ("entry when close > " + "1" * 31 + "x", LexError),
+        ("entry when close > 1e" + "9" * 20, LimitExceeded),          # out-of-range literal
+        (f"entry when {LONG} > 1", ParseError),                       # unknown name
+        (f"entry when {LONG}(close) > 1", ParseError),                # unknown function
+        (f"let {LONG} = 1\nlet {LONG} = 2\nentry when close > 1", ParseError),  # duplicate
+        (f"entry when close > 1 {LONG}", ParseError),                 # unexpected token
+        (f"{LONG} = close", ParseError),                              # did-you-mean hint
+    ],
+)
+def test_error_messages_cap_echoed_input(source, cls):
+    with pytest.raises(cls) as exc:
+        compile_strategy(source)
+    msg = str(exc.value)
+    # No run of 21+ identical characters from the input is echoed back.
+    assert "a" * 21 not in msg and "1" * 21 not in msg and "9" * 21 not in msg, msg
+    assert len(msg) < 300
+
+
+def test_pine_error_messages_cap_echoed_input():
+    from src.strategy_lang import UnsupportedPine, translate_pine
+
+    for source in (
+        f"long = close > {LONG}",
+        f"long = {LONG}(close)",
+        "b" * 200 + " = close\nlong = close > 1",
+        f"{LONG} = 1\n{LONG} = 2\nlong = close > 1",
+        "long = close > " + "1" * 3000 + "x",
+    ):
+        with pytest.raises(UnsupportedPine) as exc:
+            translate_pine(source)
+        msg = str(exc.value)
+        for ch in "ab1":
+            assert ch * 21 not in msg, msg
+
+
+def test_snippet_helper():
+    from src.strategy_lang.errors import snippet
+
+    assert snippet("abc") == "'abc'"
+    assert snippet("x" * 50) == "'" + "x" * 20 + "'..."

@@ -12,7 +12,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from .errors import LexError, LimitExceeded
+from .errors import LexError, LimitExceeded, snippet
 from .limits import (
     MAX_IDENT_LEN,
     MAX_NUMBER_CHARS,
@@ -109,6 +109,9 @@ def tokenize(source: str) -> list[Token]:
         raise LimitExceeded(
             f"program is {len(source)} characters long; the maximum is {MAX_SOURCE_CHARS}"
         )
+    # Treat '\r\n' and a lone '\r' as line breaks, so a '#' comment always
+    # ends at a visible line break and line numbers match what the user sees.
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     _check_characters(source)
 
     tokens: list[Token] = []
@@ -147,7 +150,7 @@ def tokenize(source: str) -> list[Token]:
             text = m.group(0)
             end = m.end()
             if end < n and (source[end].isalnum() or source[end] in "_."):
-                raise LexError(f"malformed number starting with {text!r}", line, col)
+                raise LexError(f"malformed number starting with {snippet(text)}", line, col)
             if len(text) > MAX_NUMBER_CHARS:
                 raise LimitExceeded(
                     f"numeric literal is {len(text)} characters long; the maximum is "
@@ -158,7 +161,7 @@ def tokenize(source: str) -> list[Token]:
             value = float(text)
             if not math.isfinite(value) or abs(value) > MAX_NUMERIC_LITERAL:
                 raise LimitExceeded(
-                    f"numeric literal {text} is out of range; the maximum absolute value is "
+                    f"numeric literal {snippet(text)} is out of range; the maximum absolute value is "
                     f"{MAX_NUMERIC_LITERAL:g}",
                     line,
                     col,

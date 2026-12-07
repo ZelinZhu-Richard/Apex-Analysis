@@ -8,6 +8,16 @@ user-facing message without a traceback, suitable for ``st.error``.
 
 from __future__ import annotations
 
+MAX_SNIPPET_CHARS = 20
+
+
+def snippet(text: str, limit: int = MAX_SNIPPET_CHARS) -> str:
+    """Quote user-supplied text for an error message, capped at ``limit`` characters."""
+    text = str(text)
+    if len(text) > limit:
+        return repr(text[:limit]) + "..."
+    return repr(text)
+
 
 class StrategyError(Exception):
     """Base class for all user-facing strategy errors."""
