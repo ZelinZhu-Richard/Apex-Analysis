@@ -18,8 +18,8 @@
 
 ### 🔄 Advanced Backtesting
 - ✅ **Standard Strategies** - Built-in MA, RSI, MACD strategies
-- ✅ **🐍 Custom Python Code** - Write your own strategy logic!
-- ✅ **🌲 PineScript Support** - (Beta) Convert PineScript to Python
+- ✅ **🧮 Strategy Language** - Write your own entry/exit rules in a safe, restricted language
+- ✅ **🌲 PineScript Support** - (Beta) Translate a PineScript subset into the Strategy Language
 - ✅ **Visual Results** - Equity curves and trade logs
 - ✅ **Performance Metrics** - Sharpe, Sortino, Drawdown, etc.
 

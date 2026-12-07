@@ -14,6 +14,7 @@ from src.utils import (
     get_company_dir as utils_get_company_dir,
     save_dataframe,
     save_json,
+    validate_ticker,
 )
 
 
@@ -106,7 +107,7 @@ def _analyze_single_ticker(
     period: str = "1y",
     num_articles: int = 20,
 ) -> Dict[str, Any]:
-    t = ticker.upper()
+    t = validate_ticker(ticker)
     ts = datetime.now().isoformat()
     ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     out: Dict[str, Any] = {

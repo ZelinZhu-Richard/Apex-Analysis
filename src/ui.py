@@ -9,7 +9,7 @@ from colorama import Fore, Back, Style, init
 from tqdm import tqdm
 
 from src.aggregator import aggregate_analysis
-from src.utils import logger, cleanup_company_reports, save_plot
+from src.utils import logger, cleanup_company_reports, save_plot, validate_ticker, InvalidTickerError
 from src.config import PLOT_FIGSIZE
 
 # Initialize colorama (needed for Windows)
@@ -302,7 +302,19 @@ def run_cli():
         print_info(f"Analyzing {tickers_input}...")
 
         try:
-            symbols = [t.strip().upper() for t in tickers_input.split(",") if t.strip()]
+            symbols = []
+            for raw_symbol in tickers_input.split(","):
+                if not raw_symbol.strip():
+                    continue
+                try:
+                    symbol = validate_ticker(raw_symbol)
+                except InvalidTickerError as e:
+                    print_error(str(e))
+                    continue
+                if symbol not in symbols:
+                    symbols.append(symbol)
+            if not symbols:
+                continue
             
             # Cleanup old reports with progress bar
             print_info("Cleaning up old reports...")
@@ -319,7 +331,7 @@ def run_cli():
 
             def _run():
                 nonlocal results, done
-                results = aggregate_analysis(tickers_input)
+                results = aggregate_analysis(symbols)
                 done = True
 
             import threading

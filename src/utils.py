@@ -66,10 +66,44 @@ def safe_mkdir(path: Path) -> Path:
     return path
 
 
+# 1-15 characters after an optional leading '^' (index symbols such as ^GSPC).
+# No path separators are possible; '..' is rejected separately.
+TICKER_RE = re.compile(r"\^?[A-Z0-9][A-Z0-9.\-^=]{0,14}")
+
+
+class InvalidTickerError(ValueError):
+    """Raised when a ticker symbol is not safe to use (e.g. as a directory name)."""
+
+
+def validate_ticker(ticker: Any) -> str:
+    """Return the upper-cased ticker, or raise InvalidTickerError.
+
+    Accepts e.g. AAPL, BRK.B, BRK-B, ^GSPC, EURUSD=X. Rejects empty strings,
+    '.', '..', anything containing '..', path separators, whitespace inside the
+    symbol and non-ASCII characters.
+    """
+    if not isinstance(ticker, str):
+        raise InvalidTickerError("Ticker must be text.")
+    shown = ticker if len(ticker) <= 20 else ticker[:20] + "..."
+    candidate = ticker.strip()
+    if not candidate.isascii():
+        raise InvalidTickerError(f"Invalid ticker {shown!r}: only ASCII letters and digits are allowed.")
+    candidate = candidate.upper()
+    if not candidate or ".." in candidate or not TICKER_RE.fullmatch(candidate):
+        raise InvalidTickerError(
+            f"Invalid ticker {shown!r}: use 1-15 letters, digits, '.', '-' or '=' "
+            "(optionally starting with '^'), e.g. AAPL, BRK.B, ^GSPC."
+        )
+    return candidate
+
+
 def get_company_dir(ticker: str) -> Path:
-    """Per-ticker reports directory under REPORTS_DIR."""
-    ticker = str(ticker).upper()
-    company_dir = REPORTS_DIR / ticker
+    """Per-ticker reports directory under REPORTS_DIR (validated, created if needed)."""
+    ticker = validate_ticker(ticker)
+    base = REPORTS_DIR.resolve()
+    company_dir = (base / ticker).resolve()
+    if company_dir.parent != base:
+        raise InvalidTickerError(f"Invalid ticker {ticker!r}: resolves outside the reports directory.")
     safe_mkdir(company_dir)
     return company_dir
 
