@@ -1,0 +1,9 @@
+S1 baseline test run
+base commit: aad87aa8eaeadd0e7411c0b4f09d11e11e3ba69c
+python: 3.13 (venv), pandas 3.1.2, numpy 2.5.5, pytest 9.2.0, hypothesis 6.170.32
+command: pytest -m "not integration and not slow"
+
+28 passed, 2 deselected, 3 warnings
+failed: 0
+errors: 0
+warnings: 3 x PytestUnknownMarkWarning (integration/slow markers not registered)
