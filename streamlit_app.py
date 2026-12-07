@@ -22,6 +22,7 @@ from src.backtesting import Backtester
 from src.risk_management import RiskMetrics
 from src.strategies import BUILTIN_STRATEGIES, get_strategy_signals
 from src.strategy_lang import StrategyError, compile_strategy, evaluate as evaluate_strategy
+from src.strategy_lang import translate_pine
 from src.strategy_lang import EXAMPLES as STRATEGY_LANGUAGE_EXAMPLES
 from src.strategy_lang import limits as strategy_limits
 from src.utils import logger
@@ -924,7 +925,7 @@ def show_backtesting():
     st.markdown("## 🔄 Strategy Backtesting")
     
     # Tabs for different backtesting modes
-    mode = st.radio("Mode", ["📚 Standard Strategies", "🧮 Strategy Language"],
+    mode = st.radio("Mode", ["📚 Standard Strategies", "🧮 Strategy Language", "🌲 PineScript (Beta)"],
                     horizontal=True, label_visibility="collapsed")
     
     col1, col2, col3 = st.columns(3)
@@ -954,6 +955,52 @@ def show_backtesting():
 
         if st.button("🚀 Run Strategy", type="primary", use_container_width=True):
             run_language_backtest(ticker, period, initial_capital, source)
+
+    elif mode == "🌲 PineScript (Beta)":
+        with st.expander("📚 PineScript Guide", expanded=False):
+            st.markdown("""
+            ### 🌲 PineScript Translator Guide
+
+            A small subset of **TradingView PineScript** is translated into the
+            Strategy Language. The translated program is shown before it runs.
+
+            #### **Supported**
+            - `//` comments, `//@version=N`, and a `study(...)` / `strategy(...)` / `indicator(...)` header line
+            - Assignments `name = expression` using `sma`, `ema`, `rsi`, `crossover`, `crossunder`
+              (with or without the `ta.` prefix), `close`, `open`, `high`, `low`, `volume`,
+              numbers, earlier names, arithmetic, comparisons, `and` / `or` / `not`
+            - `long = ...` (or `buy`, `longCondition`) becomes the entry rule;
+              `short = ...` (or `sell`, `shortCondition`) becomes the exit rule
+
+            #### **Not supported**
+            Anything else (`plot`, `input`, `if`, `:=`, `?:`, `strategy.entry`, strings
+            outside the header, ...) is rejected with the line number. Note that `rsi`
+            uses simple averages, as in the built-in strategies, not Wilder smoothing.
+
+            #### **Example**
+            ```
+            //@version=4
+            study("My Strategy")
+            fast = sma(close, 14)
+            slow = sma(close, 28)
+            long = crossover(fast, slow)
+            short = crossunder(fast, slow)
+            ```
+            """)
+
+        pine_code = st.text_area("Paste PineScript Code", height=300,
+                                 max_chars=strategy_limits.MAX_SOURCE_CHARS,
+                                 placeholder="// Example PineScript\nstudy('Simple MA Cross')\nfast = sma(close, 20)\nslow = sma(close, 50)\nlong = crossover(fast, slow)\nshort = crossunder(fast, slow)")
+
+        if st.button("🔄 Translate & Run", type="primary", use_container_width=True):
+            try:
+                program = translate_pine(pine_code)
+            except StrategyError as e:
+                st.error(f"❌ {e}")
+            else:
+                st.markdown("**Translated Strategy Language program** (error line numbers refer to this):")
+                st.code(program, language=None)
+                run_language_backtest(ticker, period, initial_capital, program)
 
 def run_standard_backtest(ticker, period, initial_capital, strategy_name):
     with st.spinner(f"Running {strategy_name}..."):

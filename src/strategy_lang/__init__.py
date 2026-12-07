@@ -27,9 +27,11 @@ from .errors import (
     ParseError,
     StrategyError,
     TypeError_,
+    UnsupportedPine,
 )
 from .evaluator import evaluate
 from .parser import parse
+from .pine import translate_pine
 
 # (title, source) pairs shown in the UI; every example must compile.
 EXAMPLES = [
@@ -72,9 +74,11 @@ __all__ = [
     "Plan",
     "StrategyError",
     "TypeError_",
+    "UnsupportedPine",
     "compile_strategy",
     "evaluate",
     "limits",
     "parse",
     "run_strategy",
+    "translate_pine",
 ]
