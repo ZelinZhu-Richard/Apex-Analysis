@@ -28,9 +28,9 @@ from __future__ import annotations
 
 import ast
 import sys
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TARGETS: Sequence[str] = ("streamlit_app.py", "main.py", "src")
@@ -54,7 +54,7 @@ class Violation:
 class _Visitor(ast.NodeVisitor):
     def __init__(self, path: str) -> None:
         self.path = path
-        self.violations: List[Violation] = []
+        self.violations: list[Violation] = []
 
     def _add(self, node: ast.AST, message: str) -> None:
         self.violations.append(
@@ -98,7 +98,7 @@ class _Visitor(ast.NodeVisitor):
                 self._add(node, f"import binds forbidden name '{bound}'")
 
 
-def check_source(source: str, path: str = "<string>") -> List[Violation]:
+def check_source(source: str, path: str = "<string>") -> list[Violation]:
     """Return the violations found in a piece of Python source."""
     try:
         tree = ast.parse(source, filename=path)
@@ -109,8 +109,8 @@ def check_source(source: str, path: str = "<string>") -> List[Violation]:
     return visitor.violations
 
 
-def iter_python_files(targets: Iterable[Path]) -> List[Path]:
-    files: List[Path] = []
+def iter_python_files(targets: Iterable[Path]) -> list[Path]:
+    files: list[Path] = []
     for target in targets:
         if target.is_dir():
             files.extend(sorted(p for p in target.rglob("*.py") if "__pycache__" not in p.parts))
@@ -121,9 +121,9 @@ def iter_python_files(targets: Iterable[Path]) -> List[Path]:
     return files
 
 
-def check_paths(targets: Iterable[Path], root: Path = REPO_ROOT) -> tuple[List[Violation], int]:
+def check_paths(targets: Iterable[Path], root: Path = REPO_ROOT) -> tuple[list[Violation], int]:
     files = iter_python_files(targets)
-    violations: List[Violation] = []
+    violations: list[Violation] = []
     for file in files:
         try:
             display = str(file.resolve().relative_to(root))
