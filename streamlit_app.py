@@ -917,11 +917,11 @@ def show_analysis():
                 logger.error(f"Analysis error: {e}", exc_info=True)
 
 def show_backtesting():
-    """Backtesting page with Custom Code support"""
+    """Backtesting page"""
     st.markdown("## 🔄 Strategy Backtesting")
     
     # Tabs for different backtesting modes
-    mode = st.radio("Mode", ["📚 Standard Strategies", "🐍 Custom Python Code", "🌲 PineScript (Beta)"], 
+    mode = st.radio("Mode", ["📚 Standard Strategies"],
                     horizontal=True, label_visibility="collapsed")
     
     col1, col2, col3 = st.columns(3)
@@ -943,115 +943,6 @@ def show_backtesting():
         if st.button("🚀 Run Backtest", type="primary", use_container_width=True):
             run_standard_backtest(ticker, period, initial_capital, strategy)
             
-    elif mode == "🐍 Custom Python Code":
-        with st.expander("📚 Documentation & Examples", expanded=False):
-            st.markdown("""
-            ### 🐍 How to Write a Python Strategy
-            
-            You must define a function named `strategy(df)` that takes a pandas DataFrame and returns a pandas Series of signals.
-            
-            #### **Input Data (`df`)**
-            The `df` contains historical stock data with these columns:
-            - `Open`, `High`, `Low`, `Close` (Prices)
-            - `Volume` (Number of shares)
-            - The index is a `DatetimeIndex`.
-            
-            #### **Output Signal**
-            Return a `pd.Series` with the same index as `df` containing:
-            - `1`: **Buy** (Long)
-            - `-1`: **Sell** (Short/Close)
-            - `0`: **Hold** (No action)
-            
-            #### **Example 1: Simple MA Crossover**
-            ```python
-            def strategy(df):
-                # Calculate indicators
-                short_ma = df['Close'].rolling(20).mean()
-                long_ma = df['Close'].rolling(50).mean()
-                
-                # Generate signals
-                signals = pd.Series(0, index=df.index)
-                signals[short_ma > long_ma] = 1
-                signals[short_ma < long_ma] = -1
-                return signals
-            ```
-            
-            #### **Example 2: RSI Strategy**
-            ```python
-            def strategy(df):
-                # Calculate RSI manually
-                delta = df['Close'].diff()
-                gain = (delta.where(delta > 0, 0)).rolling(14).mean()
-                loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
-                rs = gain / loss
-                rsi = 100 - (100 / (1 + rs))
-                
-                signals = pd.Series(0, index=df.index)
-                signals[rsi < 30] = 1  # Buy oversold
-                signals[rsi > 70] = -1 # Sell overbought
-                return signals
-            ```
-            """)
-        
-        default_code = """def strategy(df):
-    # 💡 TIP: Use df['Close'], df['Volume'], etc.
-    
-    # 1. Calculate Indicators
-    sma_20 = df['Close'].rolling(20).mean()
-    
-    # 2. Define Signals
-    signals = pd.Series(0, index=df.index)
-    
-    # Buy when price is above SMA 20
-    signals[df['Close'] > sma_20] = 1
-    
-    # Sell when price is below SMA 20
-    signals[df['Close'] < sma_20] = -1
-    
-    return signals"""
-        
-        code = st.text_area("Python Strategy Code", value=default_code, height=350)
-        
-        if st.button("🚀 Run Custom Backtest", type="primary", use_container_width=True):
-            run_custom_backtest(ticker, period, initial_capital, code)
-
-    elif mode == "🌲 PineScript (Beta)":
-        with st.expander("📚 PineScript Guide", expanded=False):
-            st.markdown("""
-            ### 🌲 PineScript Converter Guide
-            
-            This tool attempts to convert **TradingView PineScript** logic into Python for backtesting. 
-            
-            #### **Supported Functions**
-            - `sma(source, length)` - Simple Moving Average
-            - `ema(source, length)` - Exponential Moving Average
-            - `crossover(a, b)` - When A crosses over B
-            - `crossunder(a, b)` - When A crosses under B
-            - `close`, `open`, `high`, `low`, `volume` - Price data
-            
-            #### **Limitations**
-            - Complex logic, custom functions, and plotting are **not** supported.
-            - This is a heuristic converter, meaning it guesses the logic. Always check the generated Python code!
-            
-            #### **Example Code**
-            ```pinescript
-            //@version=4
-            study("My Strategy")
-            long = crossover(sma(close, 14), sma(close, 28))
-            short = crossunder(sma(close, 14), sma(close, 28))
-            ```
-            """)
-            
-        st.warning("⚠️ PineScript support is experimental. It works best with simple crossover strategies.")
-        
-        pine_code = st.text_area("Paste PineScript Code", height=300, 
-                                placeholder="// Example PineScript\nstudy('Simple MA Cross')\nfast = sma(close, 20)\nslow = sma(close, 50)\nlong = crossover(fast, slow)\nshort = crossunder(fast, slow)")
-        
-        if st.button("🔄 Convert & Run", type="primary", use_container_width=True):
-            st.info("ℹ️ Converting PineScript to Python logic...")
-            python_code = convert_pinescript_to_python(pine_code)
-            st.code(python_code, language='python')
-            run_custom_backtest(ticker, period, initial_capital, python_code)
 
 def run_standard_backtest(ticker, period, initial_capital, strategy_name):
     with st.spinner(f"Running {strategy_name}..."):
@@ -1069,118 +960,6 @@ def run_standard_backtest(ticker, period, initial_capital, strategy_name):
             
         except Exception as e:
             st.error(f"Error running backtest: {str(e)}")
-
-def run_custom_backtest(ticker, period, initial_capital, code_str):
-    with st.spinner("Executing custom strategy..."):
-        try:
-            stock_data = fetch_stock_data(ticker, period)
-            df = stock_data['history']
-            
-            if df.empty:
-                st.error("❌ No data found for this ticker.")
-                return
-
-            # Safe execution environment
-            local_scope = {'pd': pd, 'np': np}
-            
-            # Execute user code
-            try:
-                exec(code_str, globals(), local_scope)
-            except SyntaxError as e:
-                st.error(f"❌ Syntax Error in your code: line {e.lineno}")
-                st.code(e.text)
-                return
-            except Exception as e:
-                st.error(f"❌ Error executing code: {str(e)}")
-                return
-            
-            if 'strategy' not in local_scope:
-                st.error("❌ Function `strategy(df)` not found! Please define it.")
-                return
-                
-            strategy_func = local_scope['strategy']
-            
-            # Wrapper to validate output
-            def wrapped_strategy(dataframe):
-                try:
-                    signals = strategy_func(dataframe)
-                except Exception as e:
-                    raise RuntimeError(f"Error inside strategy function: {str(e)}")
-                
-                if not isinstance(signals, pd.Series):
-                    raise ValueError(f"Strategy must return a pandas Series, got {type(signals)}")
-                
-                if len(signals) != len(dataframe):
-                    raise ValueError(f"Signal length ({len(signals)}) does not match data length ({len(dataframe)})")
-                    
-                return signals
-            
-            bt = Backtester(initial_capital=initial_capital)
-            results = bt.run(df, wrapped_strategy)
-            display_backtest_results(results)
-            
-        except ValueError as ve:
-            st.error(f"❌ Validation Error: {str(ve)}")
-        except RuntimeError as re:
-            st.error(f"❌ Runtime Error: {str(re)}")
-        except Exception as e:
-            st.error(f"❌ Unexpected Error: {str(e)}")
-
-def convert_pinescript_to_python(pine_code):
-    """Heuristic converter for PineScript to Python"""
-    python_code = "def strategy(df):\n    # Generated from PineScript\n    import pandas as pd\n    import numpy as np\n    \n    # Data aliases\n    close = df['Close']\n    open_ = df['Open']\n    high = df['High']\n    low = df['Low']\n    volume = df['Volume']\n    \n    signals = pd.Series(0, index=df.index)\n"
-    
-    lines = pine_code.split('\n')
-    
-    # Track variables created
-    vars_created = []
-    
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith('//') or line.startswith('study') or line.startswith('//@'):
-            continue
-            
-        # Handle SMA: x = sma(close, 20)
-        if 'sma(' in line:
-            import re
-            # Regex to capture variable name and params
-            match = re.match(r'(\w+)\s*=\s*sma\(([^,]+),\s*(\d+)\)', line)
-            if match:
-                var_name, src, length = match.groups()
-                src = src.replace('close', "df['Close']") # Simple replace
-                python_code += f"    {var_name} = {src}.rolling({length}).mean()\n"
-                vars_created.append(var_name)
-                continue
-                
-        # Handle EMA: x = ema(close, 20)
-        if 'ema(' in line:
-            import re
-            match = re.match(r'(\w+)\s*=\s*ema\(([^,]+),\s*(\d+)\)', line)
-            if match:
-                var_name, src, length = match.groups()
-                src = src.replace('close', "df['Close']")
-                python_code += f"    {var_name} = {src}.ewm(span={length}, adjust=False).mean()\n"
-                vars_created.append(var_name)
-                continue
-    
-    # Logic for crossovers (heuristic)
-    # If we see 'crossover(a, b)', we assume it's a buy signal
-    if 'crossover' in pine_code:
-        python_code += "\n    # Logic for Crossover (Buy)\n"
-        import re
-        matches = re.findall(r'crossover\((\w+),\s*(\w+)\)', pine_code)
-        for a, b in matches:
-            python_code += f"    signals[{a} > {b}] = 1\n"
-            
-    if 'crossunder' in pine_code:
-        python_code += "\n    # Logic for Crossunder (Sell)\n"
-        import re
-        matches = re.findall(r'crossunder\((\w+),\s*(\w+)\)', pine_code)
-        for a, b in matches:
-            python_code += f"    signals[{a} < {b}] = -1\n"
-            
-    python_code += "\n    return signals"
-    return python_code
 
 def display_backtest_results(results):
     st.markdown("### 📊 Performance Metrics")
