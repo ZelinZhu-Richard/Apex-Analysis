@@ -29,9 +29,14 @@ def value_of(expr, df=DF):
     return values[gt.args[0]]
 
 
-def cond_of(expr, df=DF):
+def tri_of(expr, df=DF):
     plan = compile_strategy(f"entry when {expr}")
     return compute_values(plan, df)[plan.entries[0]]
+
+
+def cond_of(expr, df=DF):
+    """Bars where the condition is known to be true."""
+    return tri_of(expr, df).value
 
 
 def same(a, b):
@@ -137,10 +142,49 @@ def test_nan_comparisons_are_false_including_not_equal():
     assert not c.iloc[:19].any() and c.iloc[19:].all()
 
 
-def test_not_of_nan_comparison_is_true():
-    # NaN comparisons are false, so their negation is true.
-    c = cond_of("not sma(close, 20) > 0", make_df(30))
-    assert c.iloc[:19].all()
+def test_nan_comparisons_are_unknown():
+    t = tri_of("sma(close, 20) > 0", make_df(30))
+    assert not t.known.iloc[:19].any() and t.known.iloc[19:].all()
+    assert not (t.value & ~t.known).any()
+
+
+def test_not_of_unknown_is_unknown_not_true():
+    # During warm-up the comparison is unknown, so its negation is unknown too.
+    t = tri_of("not sma(close, 20) > 0", make_df(30))
+    assert not t.value.iloc[:19].any() and not t.known.iloc[:19].any()
+    assert t.known.iloc[19:].all()
+
+
+def test_not_does_not_fire_during_warm_up():
+    df = make_df(30)
+    out = run_strategy("entry when not (close < sma(close, 5))", df)
+    assert (out.iloc[:4] == 0).all()
+    expected = (df["Close"] >= df["Close"].rolling(5).mean()).iloc[4:]
+    assert (out.iloc[4:] == expected.astype(int)).all()
+    out = run_strategy("exit when not (close != sma(close, 5))", df)
+    assert (out.iloc[:4] == 0).all()
+
+
+@pytest.mark.parametrize(
+    "expr,value,known",
+    [
+        # warm-up bars: W = unknown (sma(close, 20) > 0), T = close > 0, F = close < 0
+        ("sma(close, 20) > 0 and close > 0", False, False),  # unknown and true = unknown
+        ("sma(close, 20) > 0 and close < 0", False, True),  # unknown and false = false
+        ("sma(close, 20) > 0 or close > 0", True, True),  # unknown or true = true
+        ("sma(close, 20) > 0 or close < 0", False, False),  # unknown or false = unknown
+        ("not (sma(close, 20) > 0 and close < 0)", True, True),  # not false = true
+        ("not (sma(close, 20) > 0 or close < 0)", False, False),  # not unknown = unknown
+        ("crossover(close, sma(close, 20))", False, False),
+    ],
+)
+def test_kleene_logic_during_warm_up(expr, value, known):
+    df = make_df(30)
+    df["Close"] = df["Close"].abs() + 1.0
+    t = tri_of(expr, df)
+    assert (t.value.iloc[:19] == value).all(), expr
+    assert (t.known.iloc[:19] == known).all(), expr
+    assert t.known.iloc[20:].all(), expr
 
 
 # --- whitelisted functions (bit-for-bit) -----------------------------------------------
@@ -300,3 +344,22 @@ def test_evaluation_does_not_recurse_over_expression_depth():
     finally:
         sys.setrecursionlimit(old)
     assert (out == 1).all()
+
+
+def test_integer_fields_are_float64_and_do_not_wrap():
+    df = tiny()
+    df["Volume"] = np.full(6, 4_000_000_000, dtype="int64")
+    v = value_of("volume * volume * volume", df)
+    assert v.dtype == np.float64
+    assert np.allclose(v, 6.4e28)
+    # int64 arithmetic would wrap: (4e9)**3 mod 2**64 is not 6.4e28
+    wrapped = (df["Volume"] * df["Volume"] * df["Volume"]).iloc[0]
+    assert float(wrapped) != 6.4e28
+    assert (run_strategy("entry when volume * volume * volume > 1e9", df) == 1).all()
+
+
+def test_unsigned_fields_negate_correctly():
+    df = tiny()
+    df["Volume"] = np.arange(1, 7, dtype="uint64")
+    assert (value_of("-volume", df) == -np.arange(1, 7)).all()
+    assert (run_strategy("entry when -volume < 0", df) == 1).all()

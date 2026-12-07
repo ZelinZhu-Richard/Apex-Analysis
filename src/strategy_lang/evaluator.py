@@ -10,7 +10,14 @@ equivalent programs reproduce the built-in signals bit-for-bit.
 
 Semantics:
 
-* comparisons involving NaN are false (``!=`` included);
+* price fields are converted to float64 when loaded, so integer columns
+  (e.g. int64/uint64 volume) never wrap around in arithmetic;
+* boolean values are three-valued: every condition carries a "known" mask.
+  A comparison is unknown where either side is NaN (e.g. during an
+  indicator's warm-up). ``not`` keeps unknown as unknown; ``and``/``or``
+  follow Kleene logic (false and unknown = false, true or unknown = true).
+  A rule fires only where its condition is known to be true, so an unknown
+  condition gives signal 0 (``!=`` included);
 * arithmetic results that are not finite (division by zero, overflow) become
   NaN - never ``inf`` and never an exception;
 * the output is 0 by default, 1 where any entry rule holds and -1 where any
@@ -20,6 +27,8 @@ Semantics:
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Union
 
 import numpy as np
 import pandas as pd
@@ -74,25 +83,59 @@ def _atr(high: pd.Series, low: pd.Series, close: pd.Series, period: int) -> pd.S
     return pd.Series(true_range, index=close.index).rolling(period, min_periods=1).mean()
 
 
-def _ne(a: pd.Series, b: pd.Series) -> pd.Series:
-    return (a != b) & a.notna() & b.notna()
+@dataclass(frozen=True)
+class Tri:
+    """A three-valued boolean series.
+
+    ``known`` marks bars where the condition has a definite value; ``value`` is
+    True only where the condition is known to be true (so ``value`` implies
+    ``known``). Unknown bars have ``value == False`` and ``known == False``.
+    """
+
+    value: pd.Series
+    known: pd.Series
 
 
-_BINARY: dict[str, Callable[[pd.Series, pd.Series], pd.Series]] = {
+def _compare(op: Callable[[pd.Series, pd.Series], pd.Series], a: pd.Series, b: pd.Series) -> Tri:
+    known = a.notna() & b.notna()
+    return Tri(op(a, b) & known, known)
+
+
+def _cross(a: pd.Series, b: pd.Series, up: bool) -> Tri:
+    a1, b1 = a.shift(1), b.shift(1)
+    known = a.notna() & b.notna() & a1.notna() & b1.notna()
+    value = ((a > b) & (a1 <= b1)) if up else ((a < b) & (a1 >= b1))
+    return Tri(value & known, known)
+
+
+def _not(x: Tri) -> Tri:
+    return Tri(~x.value & x.known, x.known)
+
+
+def _and(x: Tri, y: Tri) -> Tri:
+    # Kleene: false if either side is known false; true only if both are true.
+    known_false = (x.known & ~x.value) | (y.known & ~y.value)
+    return Tri(x.value & y.value, (x.known & y.known) | known_false)
+
+
+def _or(x: Tri, y: Tri) -> Tri:
+    # Kleene: true if either side is known true; false only if both are false.
+    return Tri(x.value | y.value, (x.known & y.known) | x.value | y.value)
+
+
+_ARITH: dict[str, Callable[[pd.Series, pd.Series], pd.Series]] = {
     "add": lambda a, b: _finite(a + b),
     "sub": lambda a, b: _finite(a - b),
     "mul": lambda a, b: _finite(a * b),
     "div": lambda a, b: _finite(a / b),
+}
+_COMPARE: dict[str, Callable[[pd.Series, pd.Series], pd.Series]] = {
     "lt": lambda a, b: a < b,
     "le": lambda a, b: a <= b,
     "gt": lambda a, b: a > b,
     "ge": lambda a, b: a >= b,
     "eq": lambda a, b: a == b,
-    "ne": _ne,
-    "and": lambda a, b: a & b,
-    "or": lambda a, b: a | b,
-    "crossover": lambda a, b: (a > b) & (a.shift(1) <= b.shift(1)),
-    "crossunder": lambda a, b: (a < b) & (a.shift(1) >= b.shift(1)),
+    "ne": lambda a, b: a != b,
 }
 
 
@@ -116,20 +159,31 @@ def check_data(plan: Plan, df: pd.DataFrame) -> None:
             raise DataError(f"price data column '{col}' is not numeric")
 
 
-def _eval_op(op: Op, values: list[pd.Series], df: pd.DataFrame) -> pd.Series:
+Value = Union[pd.Series, Tri]
+
+
+def _eval_op(op: Op, values: list[Value], df: pd.DataFrame) -> Value:
     kind = op.kind
-    args = [values[i] for i in op.args]
+    args: list[Any] = [values[i] for i in op.args]
     p = op.params
     if kind == "field":
-        return df[str(p[0])]
+        return df[str(p[0])].astype("float64")
     if kind == "const":
         return pd.Series(float(p[0]), index=df.index, dtype="float64")
     if kind == "neg":
         return -args[0]
     if kind == "not":
-        return ~args[0]
-    if kind in _BINARY:
-        return _BINARY[kind](args[0], args[1])
+        return _not(args[0])
+    if kind == "and":
+        return _and(args[0], args[1])
+    if kind == "or":
+        return _or(args[0], args[1])
+    if kind in _ARITH:
+        return _ARITH[kind](args[0], args[1])
+    if kind in _COMPARE:
+        return _compare(_COMPARE[kind], args[0], args[1])
+    if kind in ("crossover", "crossunder"):
+        return _cross(args[0], args[1], up=kind == "crossover")
     if kind == "sma":
         return args[0].rolling(int(p[0])).mean()
     if kind == "ema":
@@ -156,10 +210,13 @@ def _eval_op(op: Op, values: list[pd.Series], df: pd.DataFrame) -> pd.Series:
     raise AssertionError(f"unknown op {kind}")
 
 
-def compute_values(plan: Plan, df: pd.DataFrame) -> list[pd.Series]:
-    """Evaluate every op of ``plan`` in order; ``result[i]`` is the value of op ``i``."""
+def compute_values(plan: Plan, df: pd.DataFrame) -> list[Value]:
+    """Evaluate every op of ``plan`` in order; ``result[i]`` is the value of op ``i``.
+
+    Numeric ops yield float64 Series; boolean ops yield :class:`Tri`.
+    """
     check_data(plan, df)
-    values: list[pd.Series] = []
+    values: list[Value] = []
     with np.errstate(all="ignore"):
         for op in plan.ops:
             values.append(_eval_op(op, values, df))
@@ -170,15 +227,16 @@ def evaluate(plan: Plan, df: pd.DataFrame) -> pd.Series:
     """Evaluate ``plan`` on OHLCV data and return a Series of -1/0/1 signals."""
     values = compute_values(plan, df)
 
+    def fires(ids: tuple[int, ...]) -> pd.Series:
+        # A rule fires only where its condition is known to be true.
+        mask = values[ids[0]].value  # type: ignore[union-attr]
+        for i in ids[1:]:
+            mask = mask | values[i].value  # type: ignore[union-attr]
+        return mask
+
     signals = pd.Series(0, index=df.index)
     if plan.entries:
-        entry = values[plan.entries[0]]
-        for i in plan.entries[1:]:
-            entry = entry | values[i]
-        signals[entry] = 1
+        signals[fires(plan.entries)] = 1
     if plan.exits:
-        exit_ = values[plan.exits[0]]
-        for i in plan.exits[1:]:
-            exit_ = exit_ | values[i]
-        signals[exit_] = -1
+        signals[fires(plan.exits)] = -1
     return signals
