@@ -25,7 +25,7 @@ from src.strategy_lang import StrategyError, compile_strategy, evaluate as evalu
 from src.strategy_lang import translate_pine
 from src.strategy_lang import EXAMPLES as STRATEGY_LANGUAGE_EXAMPLES
 from src.strategy_lang import limits as strategy_limits
-from src.utils import logger
+from src.utils import InvalidTickerError, logger, validate_ticker
 
 # ============================================================================
 # Database Setup
@@ -788,6 +788,14 @@ def main():
     elif page == "📥 Data Export":
         show_data_export()
 
+def checked_ticker(raw):
+    """Validate a ticker typed into the UI. Shows an error and returns None if invalid."""
+    try:
+        return validate_ticker(raw)
+    except InvalidTickerError as e:
+        st.error(f"❌ {e}")
+        return None
+
 def show_analysis():
     """Stock analysis page"""
     st.markdown("## 📈 Live Stock Analysis")
@@ -808,6 +816,9 @@ def show_analysis():
                                  ["Candlestick", "Indicators"])
     
     if st.button("🔍 Analyze", type="primary", use_container_width=True):
+        ticker = checked_ticker(ticker)
+        if ticker is None:
+            return
         with st.spinner(f"Analyzing {ticker}..."):
             try:
                 stock_data = fetch_stock_data(ticker, period)
@@ -1003,6 +1014,9 @@ def show_backtesting():
                 run_language_backtest(ticker, period, initial_capital, program)
 
 def run_standard_backtest(ticker, period, initial_capital, strategy_name):
+    ticker = checked_ticker(ticker)
+    if ticker is None:
+        return
     with st.spinner(f"Running {strategy_name}..."):
         try:
             stock_data = fetch_stock_data(ticker, period)
@@ -1073,6 +1087,9 @@ plain ASCII text only.
 
 def run_language_backtest(ticker, period, initial_capital, source):
     """Compile and backtest a strategy-language program; errors go to st.error."""
+    ticker = checked_ticker(ticker)
+    if ticker is None:
+        return
     try:
         plan = compile_strategy(source)
     except StrategyError as e:
@@ -1180,6 +1197,9 @@ def show_risk_management():
         period = st.selectbox("Period", ["1mo", "3mo", "6mo", "1y", "2y"], index=3)
     
     if st.button("📊 Calculate Risk Metrics", type="primary", use_container_width=True):
+        ticker = checked_ticker(ticker)
+        if ticker is None:
+            return
         with st.spinner("Calculating risk metrics..."):
             try:
                 stock_data = fetch_stock_data(ticker, period)
@@ -1283,6 +1303,9 @@ def show_alerts():
     
     if st.button("➕ Add Alert", type="primary", use_container_width=True):
         if alert_ticker:
+            alert_ticker = checked_ticker(alert_ticker)
+            if alert_ticker is None:
+                return
             add_alert(st.session_state.user_id, alert_ticker, alert_type, alert_value)
             st.success(f"✅ Alert added for {alert_ticker}!")
             time.sleep(0.5)
@@ -1331,6 +1354,9 @@ def show_data_export():
     include_indicators = st.checkbox("Include Technical Indicators", value=True)
     
     if st.button("📥 Generate Export", type="primary", use_container_width=True):
+        export_ticker = checked_ticker(export_ticker)
+        if export_ticker is None:
+            return
         with st.spinner("Preparing data..."):
             try:
                 stock_data = fetch_stock_data(export_ticker, export_period)
