@@ -156,13 +156,19 @@ def _eval_op(op: Op, values: list[pd.Series], df: pd.DataFrame) -> pd.Series:
     raise AssertionError(f"unknown op {kind}")
 
 
-def evaluate(plan: Plan, df: pd.DataFrame) -> pd.Series:
-    """Evaluate ``plan`` on OHLCV data and return a Series of -1/0/1 signals."""
+def compute_values(plan: Plan, df: pd.DataFrame) -> list[pd.Series]:
+    """Evaluate every op of ``plan`` in order; ``result[i]`` is the value of op ``i``."""
     check_data(plan, df)
     values: list[pd.Series] = []
     with np.errstate(all="ignore"):
         for op in plan.ops:
             values.append(_eval_op(op, values, df))
+    return values
+
+
+def evaluate(plan: Plan, df: pd.DataFrame) -> pd.Series:
+    """Evaluate ``plan`` on OHLCV data and return a Series of -1/0/1 signals."""
+    values = compute_values(plan, df)
 
     signals = pd.Series(0, index=df.index)
     if plan.entries:

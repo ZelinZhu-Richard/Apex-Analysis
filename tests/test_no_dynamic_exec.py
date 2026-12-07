@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
-import check_no_dynamic_exec as checker  # noqa: E402
+import check_no_dynamic_exec as checker
 
 
 def test_application_code_has_no_dynamic_execution():
