@@ -19,12 +19,36 @@ language (`src/strategy_lang/`). It is parsed by hand-written code, type-checked
 compiled to a fixed set of pandas operations and evaluated under hard limits.
 PineScript is translated *into* that language and is never executed as Python.
 
-`tools/check_no_dynamic_exec.py` is an AST-based check that runs in CI and in
-the test suite. It fails if application code (`streamlit_app.py`, `main.py`,
-`src/`) references `exec`, `eval`, `compile`, `__import__` or `__builtins__`,
-accesses `builtins.*` or `importlib.*`, or imports `runpy`, `code`, `codeop`,
-`importlib` or `builtins`. Attribute calls such as Keras' `model.compile(...)`
-are allowed.
+**Where the guarantee comes from.** User text cannot reach Python objects
+because the language has no way to name one: no strings, attributes, indexing,
+imports or user-defined functions, and a closed set of operations that the
+evaluator maps to fixed pandas calls. That property of the language is the
+security boundary.
+
+**`tools/check_no_dynamic_exec.py` is a regression tripwire, not a proof.**
+It runs in CI and in the test suite over every tracked non-test `.py` file
+(everything except `tests/` and `tools/`). It is AST-based and deny-by-default.
+It flags:
+
+* the forbidden identifiers `exec`, `eval`, `compile`, `__import__`,
+  `breakpoint`, `__builtins__`, `__globals__`, `__code__`, `__dict__`,
+  `__subclasses__`, `__bases__` and `__mro__`, wherever they appear:
+  names, attributes, def/class/argument names, and identifier-like string
+  constants, including folded `'ex' + 'ec'`, `''.join(...)` and f-strings;
+* reflection: `getattr`/`setattr`/`delattr` with a non-literal attribute name,
+  `globals()`/`vars()`/`locals()`, and `sys.modules`;
+* expression evaluators: `.eval`, `.query`, `numexpr`, and the
+  `types.FunctionType`/`CodeType` constructors;
+* imports of `builtins`, `importlib`, `runpy`, `code`, `codeop`, `pdb`,
+  `timeit`, `trace`, `pkgutil`, `numexpr`, `marshal` and `ctypes`;
+* `pickle`, `subprocess` and `os.system`/`popen`/`exec*`/`spawn*`, except at the
+  pinned file:function sites in its `ALLOWLIST`. Each entry has an occurrence
+  budget, so any new call site fails, and stale entries fail too.
+
+Its 76-case bypass corpus (`tests/test_no_dynamic_exec.py`) covers the direct
+and common indirect spellings. A determined author can still write a spelling
+it does not know, which is why it is a tripwire for regressions and review aid,
+not the security boundary.
 
 ## Threat model
 
@@ -38,12 +62,12 @@ secrets in the process environment, availability of the shared process.
 
 | Threat | Mitigation |
 |---|---|
-| Arbitrary code execution through strategy text | No `exec`/`eval`/`compile` anywhere in app code (enforced by the AST check). The language has no strings, attributes, indexing, imports, lambdas or user-defined functions. Only 15 whitelisted functions exist, and each maps to a fixed pandas expression. |
+| Arbitrary code execution through strategy text | The language has no strings, attributes, indexing, imports, lambdas or user-defined functions. Only 15 whitelisted functions exist, and each maps to a fixed pandas expression. The removed `exec` path is kept out by the AST tripwire (see above). |
 | Code injection through PineScript | The translator emits strategy-language text rebuilt from validated tokens. Anything outside the subset raises `UnsupportedPine` with its line number. The output is then compiled under the normal limits. |
 | Parser or interpreter tricks (deep nesting, Python recursion limit, huge literals) | Depth counter (`MAX_DEPTH`) in the parser. The compiler and evaluator are iterative. Numeric literals are matched by a strict regex and range-checked. |
 | CPU or memory exhaustion | Limits on source size, tokens, AST nodes, lets, calls, windows and bars, plus a `ops x bars` cost bound that is checked before any computation. The worst allowed case runs in tens of milliseconds. |
 | Unicode look-alikes and invisible characters | Only ASCII is accepted. The error names the code point (for example `U+0441 CYRILLIC SMALL LETTER ES`) and gives the ASCII twin when there is one. |
-| Information leaks through errors | Every user-facing failure is a `StrategyError` with a one-line message and line/column. Unexpected exceptions are logged server-side and the UI shows a generic message. No tracebacks reach the UI. |
+| Information leaks through errors | Every user-facing failure is a `StrategyError` with a one-line message and line/column. User text quoted in a message is capped at 20 characters (`errors.snippet`). Unexpected exceptions are logged server-side and the UI shows a generic message. No tracebacks reach the UI. |
 | Path traversal through ticker symbols (`..`, `../x`, `/etc`) in report cleanup | `validate_ticker` plus a resolved-path containment check in `get_company_dir`. Validation also happens at the CLI loop, the analysis pipeline and every Streamlit ticker input. |
 
 **Out of scope:** authentication/session security, the SQLite user store, the
@@ -53,7 +77,8 @@ section).
 ## Grammar
 
 Newlines are ordinary whitespace and `#` starts a comment to the end of the
-line. Source must be ASCII.
+line. `\r\n` and a lone `\r` both count as line breaks, so a comment always ends
+at a visible line break. Source must be ASCII.
 
 ```
 program    := statement+                      -- at least one entry/exit rule
@@ -88,16 +113,16 @@ literal.
 
 | Function | Result | Formula (same as the built-in strategies) |
 |---|---|---|
-| `sma(x, n)` | number | `x.rolling(n).mean()` |
-| `ema(x, n)` | number | `x.ewm(span=n, adjust=False).mean()` |
-| `rsi(x, n)` | number | `calc_rsi` from `src/strategies.py` (simple rolling means, not Wilder) |
-| `atr(n)` | number | ATR from `src/technical_analysis.calculate_volatility` (true range, `rolling(n, min_periods=1).mean()`) |
+| `sma(x, n)` | number | `x.rolling(n).mean()` (first `n-1` bars NaN) |
+| `ema(x, n)` | number | `x.ewm(span=n, adjust=False).mean()` (no warm-up NaNs) |
+| `rsi(x, n)` | number | `calc_rsi` from `src/strategies.py`: simple rolling means of gains/losses, **not** Wilder's smoothing |
+| `atr(n)` | number | ATR from `src/technical_analysis.calculate_volatility`: true range, `rolling(n, min_periods=1).mean()` (no warm-up NaNs after bar 1) |
 | `highest(x, n)` / `lowest(x, n)` | number | `x.rolling(n).max()` / `.min()` |
 | `shift(x, n)` | number | `x.shift(n)` |
-| `macd_line(x, fast, slow)` | number | `ema(x, fast) - ema(x, slow)` |
+| `macd_line(x, fast, slow)` | number | `ema(x, fast) - ema(x, slow)` (no warm-up NaNs, like `ema`) |
 | `macd_signal(x, fast, slow, signal)` | number | `ema(macd_line, signal)` |
 | `macd_hist(x, fast, slow, signal)` | number | `macd_line - macd_signal` |
-| `bbands_upper / _mid / _lower(x, n, k)` | number | `ma ± (x.rolling(n).std() * k)`, `mid = ma` |
+| `bbands_upper / _mid / _lower(x, n, k)` | number | `ma ± (x.rolling(n).std() * k)` using the **sample** standard deviation (ddof=1), `mid = ma` |
 | `crossover(a, b)` | condition | `(a > b) & (a.shift(1) <= b.shift(1))` |
 | `crossunder(a, b)` | condition | `(a < b) & (a.shift(1) >= b.shift(1))` |
 
@@ -112,9 +137,15 @@ numeric function, so the type checker needs no special cases.
   when both are true, matching the built-ins' assignment order. Statement order
   does not matter.
 * Several `entry` rules are OR'd, and so are several `exit` rules.
-* Comparisons involving NaN are false, including `!=` (implemented as
-  `(a != b) & a.notna() & b.notna()`). Warm-up periods therefore never fire
-  rules, and `not` of such a comparison is true.
+* Price fields are converted to float64 when loaded, so integer columns (for
+  example an int64 or uint64 `Volume`) never wrap around in arithmetic.
+* Conditions are three-valued. Each boolean value carries a *known* mask. A
+  comparison (including `!=`) or a crossover is **unknown** where an operand is
+  NaN, for example during an indicator's warm-up. `not` keeps unknown as
+  unknown. `and`/`or` follow **Kleene logic**: `false and unknown = false`,
+  `true or unknown = true`, otherwise unknown propagates. A rule fires only
+  where its condition is *known true*, so an unknown condition gives signal 0.
+  For example, `not (close < sma(close, 5))` is 0 on the first 4 bars.
 * Any arithmetic result that is not finite (division by zero, `0/0`, overflow)
   becomes NaN. It never becomes `inf` and never raises.
 * `let` names are inlined. Identical subexpressions are merged, so each
@@ -154,7 +185,8 @@ All the tests above are in `tests/strategy_lang/test_limits.py`, except
 
 ## Errors
 
-`StrategyError` is the base class. It has `message`, `line` and `column`, and
+`StrategyError` is the base class. Any user text quoted in a message is capped
+at 20 characters. It has `message`, `line` and `column`, and
 `str(err)` gives `"<Kind> at line L, column C: message"`.
 
 * `LexError`: a character or token that is not in the language.
@@ -181,9 +213,19 @@ The translator accepts the following, one construct per line:
   arithmetic, comparisons and `and`/`or`/`not`.
 
 Assignments to `long`/`buy`/`longCondition`-style names also emit `entry when`,
-and `short`/`sell`/`shortCondition`-style names also emit `exit when`. The UI
-shows the translated program, and error line numbers after translation refer to
-that program.
+and `short`/`sell`/`shortCondition`-style names also emit `exit when`. The
+backtester is long-only, so a Pine short condition *closes* the position and
+never opens a short. The UI shows the translated program, and error line
+numbers after translation refer to that program.
+
+Differences from TradingView that the UI discloses:
+
+* `rsi` is the simple-rolling-mean RSI of the built-ins, not Wilder's RSI.
+* `/` is always floating-point division. TradingView can truncate division of
+  integers.
+* `not` has *lower* precedence than comparisons here (`not a > b` is
+  `not (a > b)`). In TradingView `not` is a high-precedence unary operator, so
+  the same text can parse differently. Use parentheses.
 
 Behaviour change compared with the old converter: `crossover(a, b)` now means a
 real crossover (true only on the crossing bar). The old converter turned it
@@ -198,24 +240,29 @@ into `a > b`.
 2. **Dependence on pandas/numpy.** The evaluator only calls fixed
    rolling/ewm/shift/arithmetic functions. A memory-safety bug in those
    libraries triggered by crafted numeric data is not covered here.
-3. **Audit-hook evidence is not a sandbox.** The fuzz and corpus tests show
-   that no `exec`/`compile`/`import`/`open`/`os.system`/`subprocess.Popen`
-   audit events fire for the inputs tried. The real guarantee is structural:
-   the language has no route to Python objects. The process still runs with the
-   app's full privileges.
-4. **User text in error messages.** Errors quote at most one offending
-   character, an identifier, or (for tickers) up to 20 characters of input, and
-   show it with `st.error`, which renders Markdown without HTML. That allows
-   cosmetic Markdown in the error box and nothing more.
-5. **Semantic surprises.** `rsi` is the simple-average RSI used by the
-   built-ins, not TradingView's Wilder RSI. `atr` uses `min_periods=1` like
-   `src/technical_analysis.py`, unlike `sma`. The Pine translation of
-   crossover differs from the old heuristic.
-6. **Ticker validation.** The pattern still allows Windows device names such
+3. **Audit-hook evidence is not a sandbox.** The fuzz tests, the corpus, and
+   28 valid programs that run to completion show that no
+   `exec`/`compile`/`import`/`open`/`os.system`/`subprocess.Popen` audit
+   events fire for the inputs tried. (A deliberately mutated evaluator that
+   calls `compile` makes those 28 tests fail.) The real guarantee is
+   structural: the language has no route to Python objects. The process still
+   runs with the app's full privileges.
+4. **The AST checker is a tripwire.** It catches direct and common indirect
+   spellings of dynamic execution, but not every spelling a determined author
+   could invent. Code review is still needed for changes near the evaluator.
+5. **User text in error messages.** Errors quote at most 20 characters of
+   input and show it with `st.error`, which renders Markdown without HTML. That
+   allows cosmetic Markdown in the error box and nothing more.
+6. **Semantic surprises.** `rsi` is the simple-average RSI used by the
+   built-ins, not TradingView's Wilder RSI. `ema`/`macd`/`atr` have no warm-up
+   gap (matching the built-ins), unlike `sma`/`bbands`/`rsi`. The Pine
+   translation of crossover differs from the old heuristic, Pine shorts only
+   close positions, and `/` and `not` behave differently from TradingView.
+7. **Ticker validation.** The pattern still allows Windows device names such
    as `CON` or `NUL`, which are special only on Windows hosts. The pattern adds
    an optional leading `^` to the specified regex so that index symbols such as
    `^GSPC` keep working.
-7. **Things not reviewed here:** `pickle.loads` of Redis/file cache entries
+8. **Things not reviewed here:** `pickle.loads` of Redis/file cache entries
    (`src/cache_manager.py`) and `pickle.load` in `src/utils.load_cache`; the
    backtester executing on the signal bar's own close (look-ahead) and
    `signals.loc[date]` misbehaving on duplicate index entries; unpinned

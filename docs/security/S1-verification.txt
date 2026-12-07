@@ -1,24 +1,25 @@
-S1 verification summary (branch claude/security-s1-strategy-interpreter)
+S1 verification summary (branch claude/security-s1-strategy-interpreter, after review/fix cycle 1)
 
 Environments: Python 3.13 (pandas 3.1.2, numpy 2.5.5) and Python 3.11 (pandas 3.1.2, numpy 2.4.6),
 pytest 9.2.0, hypothesis 6.170.32. No network access used by any test.
 
 Full non-network suite: pytest -m "not integration and not slow"
-  baseline (aad87aa8):  28 passed, 2 deselected, 3 warnings
-  final, Python 3.13:  608 passed, 2 deselected, 3 warnings
-  final, Python 3.11:  608 passed, 2 deselected, 3 warnings
-  (the 3 warnings are the pre-existing unregistered integration/slow markers)
+  baseline (aad87aa8):          28 passed, 2 deselected, 3 warnings (unregistered markers)
+  first S1 head (fa9aac9):     608 passed, 2 deselected, 3 warnings
+  final, Python 3.13:          731 passed, 2 deselected, 0 warnings (markers now in pytest.ini)
+  final, Python 3.11:          731 passed, 2 deselected, 0 warnings
 
 New tests by file:
-  tests/strategy_lang/test_lexer_parser.py        69 passed
-  tests/strategy_lang/test_semantics.py           60 passed
+  tests/strategy_lang/test_lexer_parser.py        84 passed (incl. CR line breaks, 20-char echo cap)
+  tests/strategy_lang/test_semantics.py           71 passed (incl. Kleene logic, float64 fields)
   tests/strategy_lang/test_limits.py              53 passed
   tests/strategy_lang/test_golden_equivalence.py 142 passed
-  tests/strategy_lang/test_adversarial.py        108 passed (106 corpus cases + 2 checks)
+  tests/strategy_lang/test_adversarial.py        137 passed (106 corpus cases + 28 valid programs
+                                                             evaluated under the audit hook + 3 checks)
   tests/strategy_lang/test_pine.py                30 passed
   tests/strategy_lang/test_fuzz.py                 6 passed
   tests/test_ticker_validation.py                 80 passed
-  tests/test_no_dynamic_exec.py                   32 passed
+  tests/test_no_dynamic_exec.py                  100 passed (76-case bypass corpus)
 
 Hypothesis (derandomize=True, deadline=None, max_examples=2000):
   test_fuzz_random_text                 2000 examples  (stopped because settings.max_examples=2000)
@@ -29,12 +30,20 @@ Hypothesis (derandomize=True, deadline=None, max_examples=2000):
   audit hook (exec, compile, import, os.system, subprocess.Popen, open) fired: 0 times
   every example < 2 s (asserted with time.perf_counter)
 
-Dynamic-execution check: python tools/check_no_dynamic_exec.py
-  OK: 30 files checked, 0 dynamic-execution violations
-  (on base aad87aa8 it reports: streamlit_app.py:1088:17: forbidden name 'exec')
+Audit-hook mutation check (throwaway copy, not committed):
+  evaluator.evaluate patched to call compile('1', 'x', 'eval') -> 28 of 28 valid-program
+  audit-hook tests FAIL; unpatched -> all pass.
+
+Dynamic-execution tripwire: python tools/check_no_dynamic_exec.py
+  branch: OK: 30 files checked, 0 dynamic-execution violations (Python 3.13 and 3.11)
+          all 11 pinned allowlist entries used exactly (no stale entries)
+  bypass corpus: 76/76 spellings flagged
+  base aad87aa8: flags streamlit_app.py exec(...) and globals()
 
 Golden comparison (tests/golden/builtin_signals.csv, 3 seeds x 600 bars x 23 strategies):
   get_strategy_signals vs golden:       69/69 strategy-seed pairs identical
   strategy language vs golden:          69/69 strategy-seed pairs identical (23 built-ins)
+  impact of three-valued logic and float64 fields on golden: none
 
-Lint: ruff check src/strategy_lang tests/strategy_lang -> All checks passed!
+Lint/types: ruff check src/strategy_lang tests/strategy_lang tools -> All checks passed!
+            mypy --ignore-missing-imports src/strategy_lang -> Success: no issues found in 9 source files

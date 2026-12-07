@@ -981,12 +981,18 @@ def show_backtesting():
               (with or without the `ta.` prefix), `close`, `open`, `high`, `low`, `volume`,
               numbers, earlier names, arithmetic, comparisons, `and` / `or` / `not`
             - `long = ...` (or `buy`, `longCondition`) becomes the entry rule;
-              `short = ...` (or `sell`, `shortCondition`) becomes the exit rule
+              `short = ...` (or `sell`, `shortCondition`) becomes the exit rule.
+              Backtests are long-only: a short condition closes the position, it does not open a short.
 
             #### **Not supported**
             Anything else (`plot`, `input`, `if`, `:=`, `?:`, `strategy.entry`, strings
-            outside the header, ...) is rejected with the line number. Note that `rsi`
-            uses simple averages, as in the built-in strategies, not Wilder smoothing.
+            outside the header, ...) is rejected with the line number.
+
+            #### **Differences from TradingView**
+            - `rsi` uses simple averages, as in the built-in strategies, not Wilder smoothing.
+            - `/` always divides as decimals; TradingView may truncate integer division.
+            - `not` binds more loosely than comparisons here (`not a > b` means `not (a > b)`);
+              in TradingView `not` is a high-precedence unary operator. Use parentheses.
 
             #### **Example**
             ```
@@ -1054,24 +1060,27 @@ other bar is *hold* (0).
 
 **Operators** (lowest to highest precedence): `or`, `and`, `not`,
 comparisons `<` `<=` `>` `>=` `==` `!=`, `+` `-`, `*` `/`, unary `-`, parentheses.
-A comparison involving a missing value (e.g. during an indicator's warm-up) is false.
-Division by zero gives a missing value.
+A comparison involving a missing value (e.g. during an indicator's warm-up) is
+*unknown*: `not` keeps it unknown, `false and unknown` is false, `true or unknown`
+is true, and a rule only fires where its condition is known to be true.
+Division by zero gives a missing value. Price fields are treated as decimals.
 
 | Function | Returns |
 |---|---|
-| `sma(x, n)` / `ema(x, n)` | Simple / exponential moving average of `x` over `n` bars |
-| `rsi(x, n)` | Relative Strength Index (simple-average version) |
-| `atr(n)` | Average True Range of the price data |
+| `sma(x, n)` / `ema(x, n)` | Simple / exponential moving average of `x` over `n` bars (`ema` has no warm-up gap) |
+| `rsi(x, n)` | Relative Strength Index using simple rolling means (not Wilder's smoothing) |
+| `atr(n)` | Average True Range of the price data (averages partial windows, so no warm-up gap) |
 | `highest(x, n)` / `lowest(x, n)` | Highest / lowest value of `x` over the last `n` bars |
 | `shift(x, n)` | Value of `x` from `n` bars ago |
 | `macd_line(x, fast, slow)` | `ema(x, fast) - ema(x, slow)` |
 | `macd_signal(x, fast, slow, signal)` | EMA of the MACD line over `signal` bars |
 | `macd_hist(x, fast, slow, signal)` | MACD line minus signal line |
-| `bbands_upper(x, n, k)` / `bbands_mid(x, n, k)` / `bbands_lower(x, n, k)` | Bollinger bands: SMA ± `k` standard deviations |
+| `bbands_upper(x, n, k)` / `bbands_mid(x, n, k)` / `bbands_lower(x, n, k)` | Bollinger bands: SMA ± `k` sample standard deviations |
 | `crossover(a, b)` / `crossunder(a, b)` | True on the bar where `a` crosses above / below `b` |
 
 Window arguments (`n`, `fast`, `slow`, `signal`) must be whole numbers written
 directly in the call, from {L.MIN_WINDOW} to {L.MAX_WINDOW}. `k` must be a number.
+All indicators use the same formulas as the built-in strategies.
 
 **Limits:** {L.MAX_SOURCE_CHARS} characters, {L.MAX_TOKENS} tokens,
 {L.MAX_AST_NODES} expression nodes, nesting depth {L.MAX_DEPTH},
