@@ -21,6 +21,9 @@ from src.fetch_data import fetch_stock_data
 from src.backtesting import Backtester
 from src.risk_management import RiskMetrics
 from src.strategies import BUILTIN_STRATEGIES, get_strategy_signals
+from src.strategy_lang import StrategyError, compile_strategy, evaluate as evaluate_strategy
+from src.strategy_lang import EXAMPLES as STRATEGY_LANGUAGE_EXAMPLES
+from src.strategy_lang import limits as strategy_limits
 from src.utils import logger
 
 # ============================================================================
@@ -921,7 +924,7 @@ def show_backtesting():
     st.markdown("## 🔄 Strategy Backtesting")
     
     # Tabs for different backtesting modes
-    mode = st.radio("Mode", ["📚 Standard Strategies"],
+    mode = st.radio("Mode", ["📚 Standard Strategies", "🧮 Strategy Language"],
                     horizontal=True, label_visibility="collapsed")
     
     col1, col2, col3 = st.columns(3)
@@ -942,7 +945,15 @@ def show_backtesting():
         
         if st.button("🚀 Run Backtest", type="primary", use_container_width=True):
             run_standard_backtest(ticker, period, initial_capital, strategy)
-            
+
+    elif mode == "🧮 Strategy Language":
+        show_strategy_language_reference()
+
+        source = st.text_area("Strategy", value=STRATEGY_LANGUAGE_EXAMPLES[0][1], height=260,
+                              max_chars=strategy_limits.MAX_SOURCE_CHARS)
+
+        if st.button("🚀 Run Strategy", type="primary", use_container_width=True):
+            run_language_backtest(ticker, period, initial_capital, source)
 
 def run_standard_backtest(ticker, period, initial_capital, strategy_name):
     with st.spinner(f"Running {strategy_name}..."):
@@ -960,6 +971,86 @@ def run_standard_backtest(ticker, period, initial_capital, strategy_name):
             
         except Exception as e:
             st.error(f"Error running backtest: {str(e)}")
+
+def show_strategy_language_reference():
+    """Grammar, function and limit reference for the strategy language."""
+    L = strategy_limits
+    with st.expander("📚 Strategy Language Reference", expanded=False):
+        st.markdown(f"""
+A strategy is a list of statements, one per line. `#` starts a comment.
+
+| Statement | Meaning |
+|---|---|
+| `let NAME = expression` | Name a value so later lines can reuse it |
+| `entry when condition` | Signal **buy** (1) on every bar where the condition is true |
+| `exit when condition` | Signal **sell** (-1) on every bar where the condition is true |
+
+Several `entry` rules are combined with *or*, and so are several `exit` rules.
+When an entry and an exit are both true on the same bar, the exit wins. Every
+other bar is *hold* (0).
+
+**Values:** `open`, `high`, `low`, `close`, `volume`, numbers (`20`, `1.5`), and names defined with `let`.
+
+**Operators** (lowest to highest precedence): `or`, `and`, `not`,
+comparisons `<` `<=` `>` `>=` `==` `!=`, `+` `-`, `*` `/`, unary `-`, parentheses.
+A comparison involving a missing value (e.g. during an indicator's warm-up) is false.
+Division by zero gives a missing value.
+
+| Function | Returns |
+|---|---|
+| `sma(x, n)` / `ema(x, n)` | Simple / exponential moving average of `x` over `n` bars |
+| `rsi(x, n)` | Relative Strength Index (simple-average version) |
+| `atr(n)` | Average True Range of the price data |
+| `highest(x, n)` / `lowest(x, n)` | Highest / lowest value of `x` over the last `n` bars |
+| `shift(x, n)` | Value of `x` from `n` bars ago |
+| `macd_line(x, fast, slow)` | `ema(x, fast) - ema(x, slow)` |
+| `macd_signal(x, fast, slow, signal)` | EMA of the MACD line over `signal` bars |
+| `macd_hist(x, fast, slow, signal)` | MACD line minus signal line |
+| `bbands_upper(x, n, k)` / `bbands_mid(x, n, k)` / `bbands_lower(x, n, k)` | Bollinger bands: SMA ± `k` standard deviations |
+| `crossover(a, b)` / `crossunder(a, b)` | True on the bar where `a` crosses above / below `b` |
+
+Window arguments (`n`, `fast`, `slow`, `signal`) must be whole numbers written
+directly in the call, from {L.MIN_WINDOW} to {L.MAX_WINDOW}. `k` must be a number.
+
+**Limits:** {L.MAX_SOURCE_CHARS} characters, {L.MAX_TOKENS} tokens,
+{L.MAX_AST_NODES} expression nodes, nesting depth {L.MAX_DEPTH},
+{L.MAX_LETS} `let` statements, {L.MAX_INDICATOR_CALLS} function calls,
+names up to {L.MAX_IDENT_LEN} characters, numbers up to {L.MAX_NUMERIC_LITERAL:,.0f},
+plain ASCII text only.
+""")
+        st.markdown("**Examples**")
+        for title, code in STRATEGY_LANGUAGE_EXAMPLES:
+            st.caption(title)
+            st.code(code, language=None)
+
+
+def run_language_backtest(ticker, period, initial_capital, source):
+    """Compile and backtest a strategy-language program; errors go to st.error."""
+    try:
+        plan = compile_strategy(source)
+    except StrategyError as e:
+        st.error(f"❌ {e}")
+        return
+
+    with st.spinner("Running strategy..."):
+        try:
+            stock_data = fetch_stock_data(ticker, period)
+            df = stock_data['history']
+
+            if df.empty:
+                st.error("❌ No data found for this ticker.")
+                return
+
+            signals = evaluate_strategy(plan, df)
+            bt = Backtester(initial_capital=initial_capital)
+            results = bt.run(df, lambda _data: signals)
+            display_backtest_results(results)
+        except StrategyError as e:
+            st.error(f"❌ {e}")
+        except Exception:
+            logger.exception("Strategy backtest failed")
+            st.error("❌ Unexpected error while running the strategy. The details were logged.")
+
 
 def display_backtest_results(results):
     st.markdown("### 📊 Performance Metrics")
